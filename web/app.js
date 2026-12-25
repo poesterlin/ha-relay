@@ -3,6 +3,10 @@
 const $ = id => document.getElementById(id);
 const dialog = document.querySelector('dialog');
 let selected = '', view = 'traffic', token = '', state, loading = false;
+let active = true;
+for (const event of ['pointerdown','keydown','scroll']) {
+  document.addEventListener(event, () => {active = true;}, {passive:true});
+}
 let pocket = false, signedIn = false;
 let generation = 0, noticeTimer;
 
@@ -28,10 +32,12 @@ function notify(message) {
 }
 
 async function api(path, method = 'GET', body) {
+  const activity = active;
+  active = false;
   const response = await fetch('/admin/' + path, {
     method, redirect: 'error', cache: 'no-store', credentials: 'same-origin',
     signal: AbortSignal.timeout(10000),
-    headers: {...(pocket ? {'X-Relay':'console'} : {Authorization: 'Bearer ' + token}), 'Content-Type': 'application/json'},
+    headers: {...(pocket ? {'X-Relay':'console','X-Relay-Active':activity ? '1' : '0'} : {Authorization: 'Bearer ' + token}), 'Content-Type': 'application/json'},
     body: JSON.stringify(body)
   });
   const result = await response.json().catch(() => null);
@@ -172,6 +178,7 @@ function render() {
       ' · Last ' + new Date(events[0].time).toLocaleTimeString() + ' · ' + (events[0].status || 'Pending')));
     for (const e of events) {
       const row = el('p', new Date(e.time).toLocaleString() + ' · ' + (e.status || 'Pending') + ' · ' + e.reason, 'hint');
+      if (e.source) row.append(' · ' + e.source);
       if (archived) row.prepend(el('strong', (e.name || 'Former client') + ' · ' + requestLabel(e) + ' — '));
       details.append(row);
     }
@@ -194,6 +201,15 @@ function render() {
     }
     const archived = state.events.filter(e => !state.clients.some(c => c.id === e.client));
     if (archived.length) root.append(history(archived, 'archive', true));
+    if (pocket) root.append(button('Sign out all sessions', () => {
+      openForm('Sign out everywhere?', 'End all sessions', async () => {
+        const r = await fetch('/auth/revoke',{method:'POST',headers:sessionHeaders});
+        if (!r.ok) throw new Error('Could not end sessions');
+        signOut();
+      }, true);
+      $('fields').append(el('p','Everyone will need to sign in again. Client tokens keep working.'));
+      dialog.showModal();
+    }, 'link'));
     return;
   }
   const c = current;
@@ -207,9 +223,9 @@ function render() {
   const allows = rules.filter(r => r.action === 'allow' && !rules.some(d => d.action === 'deny' && operation(d) === operation(r))).length;
   root.append(button('‹ All clients', () => show(), 'link'), line(el('h1', c.name), mode(c)));
   const panel = el('div', null, 'panel ' + (c.learning ? 'learning' : 'locked'));
-  panel.append(el('p', c.learning ? 'All supported requests pass. Choose which ones to keep when you lock this client.' :
+  panel.append(el('p', c.learning ? 'Learning until ' + new Date(c.until).toLocaleTimeString() + '. Sensor reads and status checks pass unless denied. Writes need your approval.' :
     'Only saved permissions pass. Everything else is blocked.'));
-  panel.append(button(c.learning ? 'Lock in rules (' + allows + ')' : 'Resume learning', () => changeMode(c, allows), c.learning ? 'primary' : ''));
+  if (c.learning || state.learningEnabled) panel.append(button(c.learning ? 'Lock in rules (' + allows + ')' : 'Resume learning', () => changeMode(c, allows), c.learning ? 'primary' : ''));
   root.append(panel);
   const nav = el('nav');
   for (const [id,label] of [['traffic','Requests'],['rules','Rules (' + rules.length + ')'],['settings','Settings']]) {
@@ -219,11 +235,11 @@ function render() {
   }
   root.append(nav);
   if (view === 'settings') {
-    root.append(line(button('Rename', () => rename(c)), button('Revoke token', () => remove(c,true), 'danger')));
+    root.append(line(button('Rename', () => rename(c)), button('Rotate token', () => rotate(c)), button('Revoke token', () => remove(c,true), 'danger')));
     return;
   }
   if (view === 'rules') {
-    root.append(line(el('p', c.learning ? 'Rules take effect on lock.' : 'Deny overrides allow.'), button('+ Add rule', () => newRule({client:c.id}))));
+    root.append(line(el('p', c.learning ? 'Denies apply immediately.' : 'Deny overrides allow.'), button('+ Add rule', () => newRule({client:c.id}))));
     for (const r of rules) {
       const info = el('div');
       info.append(el('strong',requestLabel(r)),el('div',r.method + ' ' + r.path,'hint mono'));
@@ -253,12 +269,21 @@ function render() {
   root.append(el('footer','Latest 500 requests across all clients · Select a count for details'));
 }
 
-async function saveChoice(e,action) {
+function saveChoice(e,action) {
+  if (e.method !== 'POST' || action !== 'allow') return commitChoice(e,action);
+  openForm('Allow this action?', 'Allow action', async () => {
+    if (await commitChoice(e,action)) dialog.close();
+  });
+  $('fields').append(el('strong', requestLabel(e)),el('p', 'Only this target will be allowed. Actions can trigger automations or affect grouped devices. The original request will not be replayed.'));
+  dialog.showModal();
+}
+async function commitChoice(e,action) {
   try {
     const {client,method,path,entity} = e;
     await api('rules','POST',{client,method,path,entity,action});
     await refresh(true);
-  } catch (err) { notify(err.message); }
+    return true;
+  } catch (err) { if (dialog.open) throw err; notify(err.message); }
 }
 
 async function editClient(c,patch) {
@@ -270,7 +295,7 @@ function changeMode(c,count) {
   openForm(c.learning ? 'Lock ' + c.name + '?' : 'Resume learning?', c.learning ? 'Lock client' : 'Resume learning',
     () => editClient(c,{learning:!c.learning}), !c.learning);
   $('fields').append(el('p', c.learning ? (count ? count + ' allowed operations will stay available. All other requests will be blocked.' : 'No permissions selected. All requests will be blocked.') :
-    'All supported requests will pass, including previously denied operations. Saved rules will apply again when locked.'));
+    'For 30 minutes the client may check status and read sensors. Explicit denies still apply. Writes require an allow rule.'));
   dialog.showModal();
 }
 function rename(c) {
@@ -318,9 +343,15 @@ function field(label, value, options) {
   return input;
 }
 
-function newClient() {
-  openForm('New client', 'Create token', async () => {
-    const result = await api('clients', 'POST', {name: name.value.trim()});
+function rotate(c) {
+  openForm('Rotate token?', 'Replace token', async () => {
+    await revealToken(await api('rotate/'+c.id, 'POST'));
+  },true);
+  $('fields').append(el('p','The old token for '+c.name+' will stop working immediately. All rules stay in place.'));
+  dialog.showModal();
+}
+
+async function revealToken(result) {
     openForm('Save your client token', 'Done', () => dialog.close());
     $('cancel').hidden = true;
     $('fields').append(el('p', 'Use this token with the Relay URL. It works only through Relay. Keep your Home Assistant token on the server. Copy this client token now, it is shown only once.'));
@@ -342,11 +373,17 @@ function newClient() {
     secret.focus();
     await refresh(true);
     if (state) show(result.id);
+}
+
+function newClient() {
+  openForm('New client', 'Create token', async () => {
+    await revealToken(await api('clients','POST',{name:name.value.trim(), learning:mode?.value === 'learn'}));
   });
   const name = field('Client name');
   name.maxLength = 100;
   name.placeholder = 'Weather station';
-  $('fields').append(el('p', 'Learning starts immediately. All supported requests will pass until you lock this client.', 'hint'));
+  const mode = state.learningEnabled ? field('Starting access','locked', [['locked','Locked · only approved requests'],['learn','Learn sensor reads for 30 minutes']]) : null;
+  $('fields').append(el('p', 'Writes always need approval. Review blocked requests to grant access.', 'hint'));
   dialog.showModal();
 }
 
@@ -359,38 +396,56 @@ function supported({method, path, entity}) {
     entityPattern.test(path.slice('/api/states/'.length));
 }
 
-function newRule(request = {}, decision = 'allow') {
-  if (!state.clients.length) return newClient();
-  openForm('New rule', 'Save rule', async () => {
-    const body = {client: client.value, action: action.value, method: method.value,
-      path: path.value.trim(), entity: entity.disabled ? '' : entity.value.trim()};
-    if (!supported(body)) throw new Error('Enter a supported method, exact path and any required entity ID.');
+function newRule(request = {}) {
+  const c = state.clients.find(item => item.id === request.client);
+  if (!c) return;
+  openForm('Add rule for ' + c.name, 'Save rule', async () => {
+    const body = getRule();
+    if (!supported(body)) throw new Error('Enter one entity ID, for example sensor.outdoor.');
     await api('rules', 'POST', body);
     dialog.close();
     notify('Rule saved.');
     await refresh(true);
   });
-  const client = field('Client', request.client, state.clients.map(c => [c.id, c.name]));
-  client.disabled = true;
-  const action = field('Decision', decision, [['allow','Allow'], ['deny','Deny']]);
-  const method = field('HTTP method', request.method, [['GET','GET'], ['POST','POST']]);
-  const path = field('Exact API path', request.path);
-  path.placeholder = '/api/states/sensor.temperature';
-  const entity = field('Target entity ID', request.entity);
-  entity.placeholder = 'light.kitchen';
-  const warning = el('p', '', 'error');
-  const update = () => {
-    entity.parentElement.hidden = entity.disabled = !path.value.trim().startsWith('/api/services/');
-    const conflict = state.rules.some(r => r.client === client.value && r.path === path.value.trim() &&
-      r.method === method.value && (entity.disabled || r.entity === entity.value.trim()) && r.action !== action.value);
-    warning.textContent = conflict ? 'An opposite rule exists. Deny takes priority until the deny rule is removed.' : '';
-  };
-  for (const input of [client, action, method, path, entity]) input.oninput = update;
+  const action = field('Decision','allow',[['allow','Allow'],['deny','Deny']]);
+  const operation = field('Operation','status',[
+    ['status','Check connection'],['read','Read an entity'],['update','Update a sensor'],
+    ['turn_on','Turn on'],['turn_off','Turn off']
+  ]);
+  const entity = field('Entity ID','');
+  const help = el('p','','hint');
+  function getRule() {
+    const op = operation.value;
+    const target = entity.value.trim();
+    const rule = {client:c.id,action:action.value,method:'GET',path:'/api/',entity:''};
+    if (op === 'status') return rule;
+    if (op !== 'read') rule.method = 'POST';
+    if (op.startsWith('turn_')) {
+      rule.path = '/api/services/' + target.split('.')[0] + '/' + op;
+      rule.entity = target;
+    } else rule.path = '/api/states/' + target;
+    return rule;
+  }
+  function update() {
+    const op = operation.value;
+    entity.parentElement.hidden = entity.disabled = op === 'status';
+    entity.placeholder = op.startsWith('turn_') ? 'light.kitchen' : 'sensor.outdoor';
+    help.textContent = {
+      status:'Checks whether Home Assistant is responding.',
+      read:'Returns the state and basic display attributes for one entity.',
+      update:'Only sensor.* entities. State changes can trigger automations.'
+    }[op] || 'Use light.*, switch.* or input_boolean.*. Grouped devices may affect multiple targets.';
+    const rule = getRule();
+    if (state.rules.some(r => r.client === c.id && r.action !== action.value &&
+      r.method === rule.method && r.path === rule.path && r.entity === rule.entity)) {
+      help.textContent += ' An opposite rule exists. Deny takes priority.';
+    }
+  }
+  for (const input of [action,operation,entity]) input.oninput = update;
   update();
-  $('fields').append(warning, el('p', 'GET /api/ or GET and POST /api/states/domain.object. State writes accept a scalar state and optional attributes object. POST /api/services/domain/service accepts only entity_id. No wildcards or WebSockets.', 'hint'));
+  $('fields').append(help);
   dialog.showModal();
 }
-
 function remove(record, client) {
   const verb = client ? 'Revoke client' : 'Remove rule';
   openForm(verb + '?', verb, async () => {

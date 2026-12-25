@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,6 +28,7 @@ import (
 var assets embed.FS
 
 type Client struct {
+	Until    time.Time `json:"until"`
 	Learning bool      `json:"learning"`
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
@@ -41,6 +43,7 @@ type Rule struct {
 	Entity string `json:"entity"`
 }
 type Event struct {
+	Source   string    `json:"source,omitempty"`
 	Name     string    `json:"name,omitempty"`
 	Learning bool      `json:"learning,omitempty"`
 	Time     time.Time `json:"time"`
@@ -63,6 +66,9 @@ type database struct {
 	Keys map[string]string `json:"keys"`
 }
 type app struct {
+	noLearning                  bool
+	proxyIP                     string
+	traffic                     traffic
 	login                       *login
 	demo                        bool
 	mu                          sync.Mutex
@@ -178,6 +184,11 @@ func credential(key string) string {
 	return os.Getenv(key)
 }
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		healthcheck()
+		return
+	}
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	dir, origin, secret := env("DATA_DIR", "data"), os.Getenv("HA_URL"), credential("HA_TOKEN")
 	demo := os.Getenv("RELAY_DEMO") == "1"
 	if demo {
@@ -191,6 +202,12 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
+	marker := filepath.Join(dir, "oidc-required")
+	if login == nil {
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			log.Fatal("This installation requires Pocket ID")
+		}
+	}
 	admin := credential("ADMIN_TOKEN")
 	if login != nil {
 		admin = random(32)
@@ -199,6 +216,14 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
+	if login != nil {
+		if err := os.WriteFile(marker, []byte("oidc"), 0600); err != nil {
+			log.Fatal(err)
+		}
+	}
+	startAudit(dir)
+	a.noLearning = env("ALLOW_LEARNING", "true") != "true"
+	a.proxyIP = os.Getenv("TRUSTED_PROXY_IP")
 	a.login = login
 	a.demo = demo
 	a.db.Demo = demo

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -68,6 +69,12 @@ func prepare(w http.ResponseWriter, r *http.Request, e *Event) ([]byte, string) 
 			return nil, "only entity_id supported"
 		}
 	} else {
+		if v, ok := obj["state"].(string); ok && len(v) > 255 {
+			return nil, "State exceeds 255 bytes"
+		}
+		if attrs, ok := obj["attributes"].(map[string]any); ok && len(attrs) != len(safeAttributes(attrs)) {
+			return nil, "Unsupported sensor attributes"
+		}
 		switch obj["state"].(type) {
 		case string, bool, float64:
 		default:
@@ -81,6 +88,9 @@ func prepare(w http.ResponseWriter, r *http.Request, e *Event) ([]byte, string) 
 				return nil, "invalid state fields"
 			}
 		}
+	}
+	if reason := guard(e.Method, p, e.Entity); reason != "" {
+		return nil, reason
 	}
 	b, _ := json.Marshal(obj)
 	return b, ""
@@ -117,16 +127,18 @@ func (a *app) authorize(key string, e *Event, invalid string) int {
 	if a.db.Keys[key] != e.Client {
 		return 401
 	}
+	a.expire()
 	e.Time = time.Now().UTC()
 	e.Decision = "deny"
 	e.Reason = invalid
 	e.Status = 400
 	if invalid == "" {
 		e.Status = 403
-		// Learning bypasses policy only after the request passes schema checks.
+
 		e.Learning = slices.ContainsFunc(a.db.Clients, func(c Client) bool { return c.ID == e.Client && c.Learning })
-		if !e.Learning {
-			e.Reason = a.policy(*e)
+		e.Reason = a.policy(*e)
+		if e.Learning && e.Reason == "no matching rule" && e.Method == "GET" && safeRead(e.Path) {
+			e.Reason = ""
 		}
 		if e.Reason == "" {
 			e.Status = 0
@@ -182,19 +194,34 @@ func (a *app) identify(key string) (string, int) {
 	return id, 0
 }
 func (a *app) proxy(w http.ResponseWriter, r *http.Request) {
+	source := a.source(r)
+	if source == "" {
+		fail(w, 403, "Untrusted source")
+		return
+	}
+	code, release := a.traffic.enter(source)
+	if code != 0 {
+		fail(w, code, "Too many requests")
+		return
+	}
+	defer release()
 	key := digest(bearer(r))
 	id, status := a.identify(key)
 	if status != 0 {
+		slog.Warn("client authentication or rate failure", "source", source, "status", status)
 		fail(w, status, http.StatusText(status))
 		return
 	}
-	e := Event{Client: id}
+	e := Event{Client: id, Source: source}
+	defer func() { slog.Info("request", "event", e) }()
 	body, invalid := prepare(w, r, &e)
 	if code := a.authorize(key, &e, invalid); code != 0 {
 		fail(w, code, http.StatusText(code))
 		return
 	}
 	status, data := a.forward(r, e, body)
+	e.Status = status
+	e.Reason = "forwarded"
 	if err := a.finish(e, status); err != nil {
 		log.Print("failed to persist upstream status")
 	}
@@ -245,6 +272,12 @@ func (a *app) forward(r *http.Request, e Event, body []byte) (int, []byte) {
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxReply+1))
 	if err != nil || len(data) > maxReply || !json.Valid(data) {
 		return 502, nil
+	}
+	if statePath.MatchString(e.Path) {
+		data, err = filterState(data)
+		if err != nil {
+			return 502, nil
+		}
 	}
 	return res.StatusCode, data
 }

@@ -23,7 +23,7 @@ Open [the console](http://127.0.0.1:8787) on the Docker host. Paste the admin to
 ssh -N -L 8787:127.0.0.1:8787 -L 8788:127.0.0.1:8788 user@docker-host
 ```
 
-1. Choose **New client**, give it a recognizable name and save its Relay token. Relay displays it once. New clients start in **Learning**.
+1. Choose **New client**, give it a recognizable name and save its Relay token. Relay displays it once. New clients start locked. Choose **Learn sensor reads** to try temporary access.
 2. Run the following in Bash. Paste the client token at the prompt.
 
 ```bash
@@ -36,8 +36,8 @@ send_sample() {
 send_sample
 ```
 
-3. Expect HTTP 200. Open the client. Repeated operations appear together. Expand a request count to inspect timestamps and outcomes.
-4. Select **Allow** on the sensor update and **Lock in rules**. Confirm the lock. Run `send_sample` again. It should still succeed. Other operations now require their own allow rules.
+3. Expect HTTP 403. Open the client. Repeated operations appear together. Expand a request count to inspect timestamps and outcomes.
+4. Select **Allow** on the sensor update and confirm. If learning is active, choose **Lock in rules**. Confirm the lock. Run `send_sample` again. It should still succeed. Other operations now require their own allow rules.
 5. Under **Settings**, rename the client or revoke its token. Revocation deletes its rules. Run `unset TOKEN`.
 
 Demo mode performs authorization and persists policies and activity. It simulates successful upstream requests without connecting to Home Assistant or saving entity values. Stop with `docker compose -p relay-demo -f compose.demo.yaml down`. Demo credentials and policies are separate from live deployments.
@@ -63,9 +63,9 @@ RELAY_URL=http://127.0.0.1:8787
 docker compose -p relay-demo -f compose.demo.yaml -f compose.oidc.yaml up -d --build
 ```
 
-For live mode add `-f compose.oidc.yaml` after `-f compose.yaml` on every deployment. Keep the override enabled. Starting without it selects admin-token mode. Standalone deployments can also use a confidential client via `OIDC_CLIENT_SECRET_FILE`.
+For live mode add `-f compose.oidc.yaml` after `-f compose.yaml` on every deployment. Keep the override enabled. After the first OIDC start, Relay records an oidc-required marker in the data directory and refuses to start without OIDC. Set AUTH_MODE=oidc explicitly to also enforce it on an empty directory. Standalone deployments can also use a confidential client via `OIDC_CLIENT_SECRET_FILE`.
 
-Sessions expire after eight hours or on restart. Sign out ends the Relay session only. Restart Relay to immediately invalidate sessions after revoking account access.
+Sessions expire after 30 minutes idle, eight hours total, or a restart. Use **Sign out all sessions** to revoke them immediately. Sign out ends the Relay session only. Restart Relay to immediately invalidate sessions after revoking account access.
 
 ## Connect Home Assistant
 
@@ -92,7 +92,7 @@ The integration must accept an opaque bearer token and use the supported REST su
 
 Relay holds one Home Assistant credential for the instance. Each client gets a unique random token that only Relay recognizes. Relay stores its hash and creates a new upstream request with the shared server credential. Home Assistant sees a single account. Use Relay activity to distinguish individual clients.
 
-**Learning is live access when connected to Home Assistant.** All supported requests pass immediately, even when a deny rule is saved. Payload validation and rate limits still apply. Learning continues until you lock the client. Use it only with trusted integrations. For a restricted start, lock the client before sharing its token.
+**Learning** permits API status checks and reads of sensor and binary_sensor entities for 30 minutes. Explicit denies apply immediately. Every write and other read needs a saved allow rule. The deadline survives restarts. Clients without a deadline start locked. Set ALLOW_LEARNING=false to disable learning in a deployment. Under Settings, **Rotate token** replaces a client credential immediately while preserving the rules.
 
 **Locked** clients can use only explicitly allowed operations. Deny takes priority. You can edit rules while locked or resume learning from the client page. Existing clients created before learning mode remain locked on upgrade. Repeated requests are grouped by method, path and target. Saving a rule never replays requests.
 
@@ -107,6 +107,8 @@ Every rule matches one client, HTTP method and exact path. Service rules also re
 | POST | `/api/states/sensor.outdoor` | Write a scalar state with an optional attributes object. The response includes the resulting state |
 | POST | `/api/services/light/turn_on` | Body such as `{"entity_id":"light.porch"}` only. Successful responses are replaced with `[]` to avoid disclosing incidental state changes |
 
+Only sensor.* states accept updates. State strings are limited to 255 bytes. Attribute writes and state responses support only friendly_name, unit_of_measurement, device_class and state_class as strings up to 128 bytes each. Services are limited to turn_on and turn_off for a single matching light, switch or input_boolean. Use the operation menu or review an observed request to create a rule.
+
 Entity and service names above are examples. Review [Home Assistant REST semantics](https://developers.home-assistant.io/docs/api/rest/) and [security boundaries](SECURITY.md) before granting writes. State writes can trigger automations. A service can affect more than the named entity.
 
 The console polls every three seconds. The newest 500 authenticated decisions include client ID, time, normalized operation, policy result, reason and HTTP status. Unsupported paths are redacted. Status 0 indicates an unfinished request. Revocation affects subsequent requests. Previously authorized work can finish.
@@ -116,11 +118,13 @@ The console polls every three seconds. The newest 500 authenticated decisions in
 | 400 | Unsupported request, query, encoding or invalid payload |
 | 401 | Missing or invalid client credential, or upstream authentication failed |
 | 403 | No allow, explicit deny, or upstream refusal |
-| 429 | Over 60 attempts per client in a one-minute window |
+| 429 | 60 requests/minute per client, 120/minute or 16 concurrent per source |
 | 502 | Upstream error, redirect, timeout or invalid reply |
 | 503 | Cannot persist a decision |
 
-Expand the request count and check the recorded reason to distinguish policy denials from upstream failures. The proxy uses a 16 KiB request body limit, a 1 MiB JSON response limit and a 12-second upstream timeout. Rate counters reset on restart. Only the first excess request per window is logged. Invalid credentials do not enter the audit feed.
+Expand the request count and check the recorded reason to distinguish policy denials from upstream failures. The proxy uses a 16 KiB request body limit, a 1 MiB JSON response limit and a 12-second upstream timeout. Rate counters reset on restart. Authentication failures, throttling, client decisions and admin changes go to stdout and DATA_DIR/audit.jsonl. Rotation keeps one previous 16 MiB file. The console shows recent authenticated decisions only. Protect the logs, which include source addresses and entity IDs.
+
+By default Relay ignores forwarding headers. Set TRUSTED_PROXY_IP to the single reverse proxy address to reject all other API peers. The proxy must append the real peer to X-Forwarded-For. For a second hop from the same proxy, Relay uses the preceding address. Do not allow direct connections from other devices to a trusted proxy network. The admin listener is independent of this setting.
 
 ## Operations and development
 

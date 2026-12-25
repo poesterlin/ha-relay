@@ -194,7 +194,7 @@ func TestLearningAndLock(t *testing.T) {
 	}
 	a := start()
 	var c struct{ ID, Token string }
-	json.Unmarshal([]byte(call(t, a.console(), adminKey, "POST", "/admin/clients", `{"name":"Garage"}`, 200)), &c)
+	json.Unmarshal([]byte(call(t, a.console(), adminKey, "POST", "/admin/clients", `{"name":"Garage","learning":true}`, 200)), &c)
 	path := "/admin/clients/" + c.ID
 	get := func(p string, status int) { call(t, http.HandlerFunc(a.proxy), c.Token, "GET", p, "", status) }
 	get("/api/", 200)
@@ -206,7 +206,7 @@ func TestLearningAndLock(t *testing.T) {
 	for _, v := range []struct{ action, path string }{{"allow", "/api/"}, {"deny", "/api/states/light.hall"}} {
 		call(t, a.console(), adminKey, "POST", "/admin/rules", `{"client":"`+c.ID+`","action":"`+v.action+`","method":"GET","path":"`+v.path+`"}`, 200)
 	}
-	get("/api/states/light.hall", 200)
+	get("/api/states/light.hall", 403)
 	call(t, a.console(), adminKey, "PATCH", path, `{"learning":false}`, 200)
 	a = start()
 	get("/api/", 200)
@@ -236,7 +236,7 @@ func TestOneUpstreamCredentialAcrossClients(t *testing.T) {
 	tokens := map[string]bool{}
 	for _, name := range []string{"Kitchen", "Office"} {
 		var c struct{ Token string }
-		response := call(t, a.console(), adminKey, "POST", "/admin/clients", `{"name":"`+name+`"}`, 200)
+		response := call(t, a.console(), adminKey, "POST", "/admin/clients", `{"name":"`+name+`","learning":true}`, 200)
 		if json.Unmarshal([]byte(response), &c) != nil || c.Token == "" || tokens[c.Token] || strings.Contains(response, secret) {
 			t.Fatal("client credential not independent")
 		}

@@ -1,6 +1,7 @@
 services:
   relay:
     environment:
+      AUTH_MODE: oidc
       ADMIN_TOKEN_FILE: ""
       OIDC_ISSUER: "${OIDC_ISSUER:?Set the Pocket ID issuer}"
       OIDC_CLIENT_ID: "${OIDC_CLIENT_ID:?Set the Pocket ID client ID}"

@@ -46,7 +46,7 @@ func TestPocketLogin(t *testing.T) {
 		respond(w, 200, map[string]string{"access_token": "unused", "id_token": raw})
 	}))
 	defer upstream.Close()
-	a.login = &login{origin: origin, allowed: map[string]bool{"admin": true}, sessions: map[string]time.Time{},
+	a.login = &login{origin: origin, allowed: map[string]bool{"admin": true}, sessions: map[string]session{},
 		config:   oauth2.Config{ClientID: "relay", Endpoint: oauth2.Endpoint{AuthURL: issuer + "/authorize", TokenURL: upstream.URL}},
 		verifier: oidc.NewVerifier(issuer, &oidc.StaticKeySet{PublicKeys: []crypto.PublicKey{&key.PublicKey}}, &oidc.Config{ClientID: "relay"})}
 	h := a.console()
@@ -79,4 +79,28 @@ func TestPocketLogin(t *testing.T) {
 	request("POST", "/admin/clients", "https://other.example", session, 401)
 	request("POST", "/auth/logout", origin, session, 200)
 	request("GET", "/admin/state", "", session, 401)
+}
+
+func TestSessionControls(t *testing.T) {
+	l := &login{origin: "https://relay.example", sessions: map[string]session{}}
+	req := httptest.NewRequest("GET", "/admin/state", nil)
+	req.AddCookie(&http.Cookie{Name: "__Host-relay_session", Value: "example"})
+	now := time.Now()
+	id := digest("example")
+	l.sessions[id] = session{now.Add(time.Hour), now.Add(time.Minute), "admin"}
+	if l.authorized(req, false) {
+		t.Fatal("missing header accepted")
+	}
+	req.Header.Set("X-Relay", "console")
+	if !l.authorized(req, false) || !l.sessions[id].idle.Equal(now.Add(time.Minute)) {
+		t.Fatal("poll extended idle session")
+	}
+	req.Header.Set("X-Relay-Active", "1")
+	if !l.authorized(req, false) || l.sessions[id].idle.Before(now.Add(29*time.Minute)) {
+		t.Fatal("user activity not recorded")
+	}
+	l.sessions[id] = session{now.Add(time.Hour), now.Add(-time.Minute), "admin"}
+	if l.authorized(req, false) {
+		t.Fatal("idle session accepted")
+	}
 }
