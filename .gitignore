@@ -1,0 +1,8 @@
+.env*
+data/
+secrets/
+demo-data/
+relay
+*.test
+coverage.*
+node_modules/

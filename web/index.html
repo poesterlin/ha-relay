@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relay • Access console</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <strong class="brand">
+        <svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+          <path d="M4 13 16 3l12 10v15H4Z" stroke-linejoin="round"/>
+          <path d="M4 21h8l6-7h10"/><circle cx="18" cy="14" r="2" fill="currentColor"/>
+        </svg>Relay
+      </strong>
+      <span class="subtitle">Home Assistant access console</span>
+      <div class="bar" id="session" hidden>
+        <span id="sync" role="status"></span>
+        <button id="logout">Sign out</button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <form class="card login" id="login">
+      <small>Administrator access</small>
+      <h1>Sign in to Relay</h1>
+      <p>Inspect requests, issue client tokens and manage access to Home Assistant.</p>
+      <label hidden id="token-label">Admin token<input required type="password" id="secret" disabled autocomplete="off" spellcheck="false"></label>
+      <div class="error" role="alert" id="login-error"></div>
+      <button class="primary" disabled>Loading…</button>
+      <p class="hint" id="auth-hint"></p>
+      <noscript>Enable JavaScript to use this console.</noscript>
+    </form>
+    <section id="console" hidden>
+      <p id="demo" hidden>Simulation · No connection to Home Assistant</p>
+      <div id="content"></div>
+    </section>
+  </main>
+  <dialog aria-labelledby="modal-title">
+    <form id="modal" autocomplete="off">
+      <h2 id="modal-title"></h2>
+      <div id="fields"></div>
+      <div class="error" role="alert" id="modal-error"></div>
+      <div class="actions">
+        <button type="button" id="cancel">Cancel</button>
+        <button class="primary" id="submit"></button>
+      </div>
+    </form>
+  </dialog>
+  <div id="notice" role="status" hidden></div>
+</body>
+</html>

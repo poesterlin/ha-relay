@@ -1,0 +1,6 @@
+*
+!*.go
+!go.mod
+!web/
+!web/**
+!go.sum

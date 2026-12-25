@@ -1,0 +1,18 @@
+services:
+  relay:
+    build: .
+    user: "${RELAY_UID:-1000}:${RELAY_GID:-1000}"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:8788:8788"
+    environment:
+      HA_URL: "${HA_URL:?Set HA_URL to the Home Assistant origin}"
+      ADMIN_TOKEN_FILE: /run/relay/admin
+      HA_TOKEN_FILE: /run/relay/ha
+    volumes:
+      - ./secrets:/run/relay:ro
+      - ./data:/data

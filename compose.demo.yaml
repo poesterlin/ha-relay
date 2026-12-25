@@ -1,0 +1,16 @@
+services:
+  relay:
+    build: .
+    user: "${RELAY_UID:-1000}:${RELAY_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:8788:8788"
+    environment:
+      RELAY_DEMO: "1"
+      ADMIN_TOKEN_FILE: /run/relay/admin
+    volumes:
+      - ./secrets/demo-admin:/run/relay/admin:ro
+      - ./demo-data:/data
