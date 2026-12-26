@@ -23,7 +23,7 @@ Open [the console](http://127.0.0.1:8787) on the Docker host. Paste the admin to
 ssh -N -L 8787:127.0.0.1:8787 -L 8788:127.0.0.1:8788 user@docker-host
 ```
 
-1. Choose **New client**, give it a recognizable name and save its Relay token. Relay displays it once. New clients start locked. Choose **Learn sensor reads** to try temporary access.
+1. Choose **Add**, name the client and save its Relay token. Relay displays it once. New clients start locked.
 2. Run the following in Bash. Paste the client token at the prompt.
 
 ```bash
@@ -36,9 +36,9 @@ send_sample() {
 send_sample
 ```
 
-3. Expect HTTP 403. Open the client. Repeated operations appear together. Expand a request count to inspect timestamps and outcomes.
-4. Select **Allow** on the sensor update and confirm. If learning is active, choose **Lock in rules**. Confirm the lock. Run `send_sample` again. It should still succeed. Other operations now require their own allow rules.
-5. Under **Settings**, rename the client or revoke its token. Revocation deletes its rules. Run `unset TOKEN`.
+3. Expect HTTP 403. Open the client. Repeated operations appear as one row. Select its name to inspect the path, timestamps and outcomes.
+4. Switch on the sensor update and confirm. Run `send_sample` again. It should succeed. Switching it off saves an explicit deny. Other operations now require their own allow rules.
+5. Use the **⋯** menu to add a permission, rename the client, replace its token or remove it. Removal deletes its rules. Run `unset TOKEN`.
 
 Demo mode performs authorization and persists policies and activity. It simulates successful upstream requests without connecting to Home Assistant or saving entity values. Stop with `docker compose -p relay-demo -f compose.demo.yaml down`. Demo credentials and policies are separate from live deployments.
 
@@ -92,9 +92,9 @@ The integration must accept an opaque bearer token and use the supported REST su
 
 Relay holds one Home Assistant credential for the instance. Each client gets a unique random token that only Relay recognizes. Relay stores its hash and creates a new upstream request with the shared server credential. Home Assistant sees a single account. Use Relay activity to distinguish individual clients.
 
-**Learning** permits API status checks and reads of sensor and binary_sensor entities for 30 minutes. Explicit denies apply immediately. Every write and other read needs a saved allow rule. The deadline survives restarts. Clients without a deadline start locked. Set ALLOW_LEARNING=false to disable learning in a deployment. Under Settings, **Rotate token** replaces a client credential immediately while preserving the rules.
+**Learning** permits API status checks and reads of sensor and binary_sensor entities for 30 minutes. Explicit denies apply immediately. Every write and other read needs a saved allow rule. The deadline survives restarts. Clients without a deadline start locked. Set ALLOW_LEARNING=false to disable learning in a deployment. In the client menu, **Replace token** replaces a client credential immediately while preserving the rules.
 
-**Locked** clients can use only explicitly allowed operations. Deny takes priority. You can edit rules while locked or resume learning from the client page. Existing clients created before learning mode remain locked on upgrade. Repeated requests are grouped by method, path and target. Saving a rule never replays requests.
+**Locked** clients can use only explicitly allowed operations. Deny takes priority. You can edit rules while locked or start learning from the client menu. Existing clients created before learning mode remain locked on upgrade. Repeated requests are grouped by method, path and target. Saving a rule never replays requests.
 
 ## Policy and responses
 
@@ -122,7 +122,7 @@ The console polls every three seconds. The newest 500 authenticated decisions in
 | 502 | Upstream error, redirect, timeout or invalid reply |
 | 503 | Cannot persist a decision |
 
-Expand the request count and check the recorded reason to distinguish policy denials from upstream failures. The proxy uses a 16 KiB request body limit, a 1 MiB JSON response limit and a 12-second upstream timeout. Rate counters reset on restart. Authentication failures, throttling, client decisions and admin changes go to stdout and DATA_DIR/audit.jsonl. Rotation keeps one previous 16 MiB file. The console shows recent authenticated decisions only. Protect the logs, which include source addresses and entity IDs.
+Select the operation and check the recorded reason to distinguish policy denials from upstream failures. The proxy uses a 16 KiB request body limit, a 1 MiB JSON response limit and a 12-second upstream timeout. Rate counters reset on restart. Authentication failures, throttling, client decisions and admin changes go to stdout and DATA_DIR/audit.jsonl. Rotation keeps one previous 16 MiB file. The console shows recent authenticated decisions only. Protect the logs, which include source addresses and entity IDs.
 
 By default Relay ignores forwarding headers. Set TRUSTED_PROXY_IP to the single reverse proxy address to reject all other API peers. The proxy must append the real peer to X-Forwarded-For. For a second hop from the same proxy, Relay uses the preceding address. Do not allow direct connections from other devices to a trusted proxy network. The admin listener is independent of this setting.
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Relay • Access console</title>
+  <title>Relay</title>
   <link rel="stylesheet" href="/style.css">
   <script defer src="/app.js"></script>
 </head>
@@ -11,23 +11,20 @@
   <header>
     <div class="wrap bar">
       <strong class="brand">
-        <svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="24" height="24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
           <path d="M4 13 16 3l12 10v15H4Z" stroke-linejoin="round"/>
           <path d="M4 21h8l6-7h10"/><circle cx="18" cy="14" r="2" fill="currentColor"/>
         </svg>Relay
       </strong>
-      <span class="subtitle">Home Assistant access console</span>
       <div class="bar" id="session" hidden>
-        <span id="sync" role="status"></span>
-        <button id="logout">Sign out</button>
+        <span id="sync" role="status" hidden>Offline</span>
+        <button id="logout" class="link">Sign out</button>
       </div>
     </div>
   </header>
   <main class="wrap">
     <form class="card login" id="login">
-      <small>Administrator access</small>
       <h1>Sign in to Relay</h1>
-      <p>Inspect requests, issue client tokens and manage access to Home Assistant.</p>
       <label hidden id="token-label">Admin token<input required type="password" id="secret" disabled autocomplete="off" spellcheck="false"></label>
       <div class="error" role="alert" id="login-error"></div>
       <button class="primary" disabled>Loading…</button>

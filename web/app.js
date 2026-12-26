@@ -2,7 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const dialog = document.querySelector('dialog');
-let selected = '', view = 'traffic', token = '', state, loading = false;
+let selected = '', token = '', state, loading = false;
 let active = true;
 for (const event of ['pointerdown','keydown','scroll']) {
   document.addEventListener(event, () => {active = true;}, {passive:true});
@@ -66,11 +66,6 @@ function signOut(message = '') {
   $('secret').focus();
 }
 
-function sync(text, live = false) {
-  $('sync').textContent = text;
-  $('sync').classList.toggle('live', live);
-}
-
 async function refresh(force = false) {
   if ((!token && !signedIn) || (!force && (loading || dialog.open || document.hidden))) return;
   const current = ++generation;
@@ -88,11 +83,11 @@ async function refresh(force = false) {
       $('console').hidden = $('session').hidden = false;
       show();
     } else if (changed) render();
-    sync('Live', true);
+    $('sync').hidden = true;
   } catch (e) {
     if (generation !== current) return;
     if (!state || e.status === 401) signOut(e.message);
-    else sync('Stale data');
+    else $('sync').hidden = false;
   } finally {
     if (generation === current) loading = false;
   }
@@ -121,169 +116,189 @@ async function initLogin() {
     signedIn = mode.authenticated;
     $('secret').disabled = $('token-label').hidden = pocket;
     button.textContent = pocket ? 'Sign in with Pocket ID' : 'Sign in';
-    $('auth-hint').textContent = pocket ? 'Only approved Pocket ID accounts can manage Relay.' : 'Your admin token stays in memory until you refresh or sign out.';
+    $('auth-hint').textContent = pocket ? '' : 'Your admin token stays in memory until you refresh or sign out.';
     button.disabled = false;
     if (signedIn) await refresh(true);
   } catch {
     $('login-error').textContent = 'Could not load sign-in options. Refresh to retry.';
   }
 }
-$('logout').onclick = async () => {
-  if (pocket) {
-    try {
-      const r = await fetch('/auth/logout',{method:'POST',headers:sessionHeaders});
-      if (!r.ok && r.status !== 401) throw new Error();
-    } catch { notify('Sign-out failed. Try again.'); return; }
-  }
+async function endSession(everywhere) {
+  const r = await fetch(everywhere ? '/auth/revoke' : '/auth/logout',{method:'POST',headers:sessionHeaders});
+  if (!r.ok && (everywhere || r.status !== 401)) throw new Error('Sign-out failed. Try again.');
   signOut();
+}
+$('logout').onclick = () => {
+  if (!pocket) return signOut();
+  openForm('Sign out?', 'Sign out', () => endSession(false), false,
+    button('Sign out on all devices', () => $('modal').attempt(() => endSession(true)), 'link'));
 };
 initLogin();
 setInterval(() => refresh(), 3000);
 
-function show(id = '', tab = 'traffic') {
+function show(id = '') {
   selected = id;
-  view = tab;
   render();
+  scrollTo(0, 0);
 }
 
-function operation(r) {
-  return JSON.stringify([r.method, r.path, r.entity]);
-}
+const operation = r => JSON.stringify([r.method, r.path, r.entity || '']);
+const words = text => text.replaceAll('_', ' ');
+const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's');
 
+// Sensors are the common case, so only other domains are spelled out.
 function requestLabel(r) {
   if (r.path === '/api/') return 'Check connection';
-  if (r.path.startsWith('/api/states/')) return (r.method === 'GET' ? 'Read ' : 'Update ') + r.path.slice(12);
-  if (isService(r.path)) return r.path.split('/').slice(-2).join('.') + ' · ' + r.entity;
-  return r.path;
+  const state = r.path.startsWith('/api/states/');
+  if (!state && !isService(r.path)) return r.path;
+  const [domain, name] = (state ? r.path.slice('/api/states/'.length) : r.entity).split('.');
+  const verb = state ? (r.method === 'GET' ? 'Read' : 'Update') : words(r.path.split('/').pop());
+  return verb[0].toUpperCase() + verb.slice(1) + ' ' + words(name || '') + (domain === 'sensor' ? '' : ' (' + words(domain) + ')');
+}
+
+// One entry per operation, whether it was requested, has a rule, or both.
+function operations(c) {
+  const found = new Map(), rejected = [];
+  const entry = r => {
+    const key = operation(r);
+    if (!found.has(key)) found.set(key, {request:r, events:[]});
+    return found.get(key);
+  };
+  for (const r of state.rules.filter(r => r.client === c.id)) entry(r)[r.action] = r;
+  for (const e of state.events.filter(e => e.client === c.id)) {
+    if (supported(e)) entry(e).events.push(e);
+    else rejected.push(e);
+  }
+  const target = o => o.request.entity || o.request.path;
+  const list = [...found.values()].sort((a, b) => target(a).localeCompare(target(b)) || operation(a.request).localeCompare(operation(b.request)));
+  return {list, rejected};
+}
+const allowed = o => Boolean(o.allow && !o.deny);
+
+function line(...items) {
+  const row = el('div', null, 'line');
+  row.append(...items);
+  return row;
 }
 
 function render() {
   const root = $('content');
-  const current = state.clients.find(c => c.id === selected);
-  const expanded = new Set([...root.querySelectorAll('details[open]')].map(d => d.dataset.key));
+  const focused = root.contains(document.activeElement) ? document.activeElement.dataset.key : null;
   root.replaceChildren();
-  function line(...items) {
-    const row = el('div', null, 'line');
-    row.append(...items);
-    return row;
-  }
-  function mode(c) {
-    return el('span', c.learning ? 'Learning' : 'Locked', 'badge ' + (c.learning ? 'learning' : 'allow'));
-  }
-  function history(events, key, archived = false) {
-    const details = el('details');
-    details.dataset.key = key;
-    details.open = expanded.has(key);
-    details.append(el('summary', archived ? 'Archived activity' : events.length + (events.length === 1 ? ' request' : ' requests') +
-      ' · Last ' + new Date(events[0].time).toLocaleTimeString() + ' · ' + (events[0].status || 'Pending')));
-    for (const e of events) {
-      const row = el('p', new Date(e.time).toLocaleString() + ' · ' + (e.status || 'Pending') + ' · ' + e.reason, 'hint');
-      if (e.source) row.append(' · ' + e.source);
-      if (archived) row.prepend(el('strong', (e.name || 'Former client') + ' · ' + requestLabel(e) + ' — '));
-      details.append(row);
-    }
-    return details;
-  }
-  if (!current) {
-    root.append(line(el('h1', 'Clients'), button('+ New client', newClient, 'primary')));
-    if (!state.clients.length) {
-      const box = el('div', null, 'card welcome');
-      box.append(el('h2','Connect your first app'), el('p','Give it a name and a Relay token. Review its requests, then lock in the permissions you choose.'));
-      root.append(box);
-    }
-    for (const c of state.clients) {
-      const events = state.events.filter(e => e.client === c.id);
-      const item = button('', () => show(c.id), 'client-card');
-      const info = el('div');
-      info.append(el('strong', c.name), el('div', events.length ? 'Last request ' + new Date(events[0].time).toLocaleString() : 'No requests yet', 'hint'));
-      item.append(info, mode(c), el('span','›'));
-      root.append(item);
-    }
-    const archived = state.events.filter(e => !state.clients.some(c => c.id === e.client));
-    if (archived.length) root.append(history(archived, 'archive', true));
-    if (pocket) root.append(button('Sign out all sessions', () => {
-      openForm('Sign out everywhere?', 'End all sessions', async () => {
-        const r = await fetch('/auth/revoke',{method:'POST',headers:sessionHeaders});
-        if (!r.ok) throw new Error('Could not end sessions');
-        signOut();
-      }, true);
-      $('fields').append(el('p','Everyone will need to sign in again. Client tokens keep working.'));
-      dialog.showModal();
-    }, 'link'));
-    return;
-  }
-  const c = current;
-  const rules = state.rules.filter(r => r.client === c.id);
-  const groups = new Map();
-  for (const e of state.events.filter(e => e.client === c.id)) {
-    const key = operation(e) + (e.status === 400 && e.decision === 'deny' ? e.reason : '');
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(e);
-  }
-  const allows = rules.filter(r => r.action === 'allow' && !rules.some(d => d.action === 'deny' && operation(d) === operation(r))).length;
-  root.append(button('‹ All clients', () => show(), 'link'), line(el('h1', c.name), mode(c)));
-  const panel = el('div', null, 'panel ' + (c.learning ? 'learning' : 'locked'));
-  panel.append(el('p', c.learning ? 'Learning until ' + new Date(c.until).toLocaleTimeString() + '. Sensor reads and status checks pass unless denied. Writes need your approval.' :
-    'Only saved permissions pass. Everything else is blocked.'));
-  if (c.learning || state.learningEnabled) panel.append(button(c.learning ? 'Lock in rules (' + allows + ')' : 'Resume learning', () => changeMode(c, allows), c.learning ? 'primary' : ''));
-  root.append(panel);
-  const nav = el('nav');
-  for (const [id,label] of [['traffic','Requests'],['rules','Rules (' + rules.length + ')'],['settings','Settings']]) {
-    const b = button(label, () => show(c.id, id));
-    if (view === id) b.setAttribute('aria-current','page');
-    nav.append(b);
-  }
-  root.append(nav);
-  if (view === 'settings') {
-    root.append(line(button('Rename', () => rename(c)), button('Rotate token', () => rotate(c)), button('Revoke token', () => remove(c,true), 'danger')));
-    return;
-  }
-  if (view === 'rules') {
-    root.append(line(el('p', c.learning ? 'Denies apply immediately.' : 'Deny overrides allow.'), button('+ Add rule', () => newRule({client:c.id}))));
-    for (const r of rules) {
-      const info = el('div');
-      info.append(el('strong',requestLabel(r)),el('div',r.method + ' ' + r.path,'hint mono'));
-      root.append(line(info, el('span',r.action,'badge '+r.action), button('Remove', () => remove(r,false))));
-    }
-    return;
-  }
-  if (!groups.size) root.append(el('p','Waiting for requests. Use this client’s Relay token in the app’s access token field.', 'welcome'));
-  for (const [key,events] of groups) {
-    const e = events[0];
-    const box = el('article');
-    const deny = rules.find(r => operation(r) === operation(e) && r.action === 'deny');
-    const allow = rules.find(r => operation(r) === operation(e) && r.action === 'allow');
-    const controls = el('div',null,'choices');
-    if (!supported(e) || (e.status === 400 && e.decision === 'deny')) controls.append(el('span', e.reason,'hint deny'));
-    else if (deny || allow) {
-      controls.append(el('span', deny ? 'Denied' : 'Allowed', 'badge ' + (deny ? 'deny' : 'allow')),
-        button('Undo', () => remove(deny || allow,false),'link'));
-    } else {
-      controls.append(button('Allow', () => saveChoice(e,'allow'),'allow'), button('Deny', () => saveChoice(e,'deny'),'deny'));
-    }
-    const info = el('div');
-    info.append(el('strong',requestLabel(e)),el('div',e.method + ' ' + e.path,'hint mono'));
-    box.append(line(info,controls),history(events,key));
-    root.append(box);
-  }
-  root.append(el('footer','Latest 500 requests across all clients · Select a count for details'));
+  const c = state.clients.find(c => c.id === selected);
+  if (c) renderClient(root, c);
+  else renderClients(root);
+  if (focused) [...root.querySelectorAll('[data-key]')].find(n => n.dataset.key === focused)?.focus({preventScroll:true});
 }
 
-function saveChoice(e,action) {
-  if (e.method !== 'POST' || action !== 'allow') return commitChoice(e,action);
-  openForm('Allow this action?', 'Allow action', async () => {
-    if (await commitChoice(e,action)) dialog.close();
-  });
-  $('fields').append(el('strong', requestLabel(e)),el('p', 'Only this target will be allowed. Actions can trigger automations or affect grouped devices. The original request will not be replayed.'));
-  dialog.showModal();
+function renderClients(root) {
+  root.append(line(el('h1', 'Clients'), button('Add', newClient, 'link')));
+  if (!state.clients.length) root.append(el('p', 'Add a client for each app that needs Home Assistant.', 'empty'));
+  const list = el('div', null, 'list');
+  for (const c of state.clients) {
+    const item = button('', () => show(c.id), 'row');
+    item.dataset.key = c.id;
+    item.append(el('span', c.name, 'label'),
+      el('span', c.learning ? 'Learning' : operations(c).list.filter(allowed).length + ' allowed', 'hint'));
+    list.append(item);
+  }
+  if (state.clients.length) root.append(list);
+  const former = state.events.filter(e => !state.clients.some(c => c.id === e.client));
+  if (former.length) root.append(button('Removed clients', () => showHistory('Removed clients', former, true), 'link quiet'));
 }
-async function commitChoice(e,action) {
-  try {
-    const {client,method,path,entity} = e;
-    await api('rules','POST',{client,method,path,entity,action});
+
+function renderClient(root, c) {
+  const {list, rejected} = operations(c);
+  const back = button('‹', () => show(), 'icon');
+  back.setAttribute('aria-label', 'All clients');
+  const more = button('⋯', () => clientMenu(c), 'icon');
+  more.setAttribute('aria-label', 'Client options');
+  root.append(line(back, el('h1', c.name), more));
+  if (c.learning) root.append(line(el('p', 'Sensor reads pass until ' + clock(c.until) + '. Switch on what to keep.'),
+    button('Stop', async () => {
+      try { await editClient(c, {learning:false}); } catch (e) { notify(e.message); }
+    }, 'link')));
+  if (list.length) {
+    const box = el('div', null, 'list');
+    for (const o of list) {
+      const label = requestLabel(o.request), key = operation(o.request);
+      const row = el('div', null, 'row');
+      const info = button(label, () => showOperation(o), 'label');
+      info.dataset.key = 'info' + key;
+      const toggle = button('', async () => {
+        toggle.disabled = true;
+        await choose(o, !allowed(o));
+        toggle.disabled = false;
+      }, 'switch');
+      toggle.dataset.key = 'switch' + key;
+      toggle.setAttribute('role', 'switch');
+      toggle.setAttribute('aria-checked', allowed(o));
+      toggle.setAttribute('aria-label', 'Allow: ' + label);
+      row.append(info, toggle);
+      box.append(row);
+    }
+    root.append(box);
+  } else root.append(el('p', 'Requests from this client will appear here.', 'empty'));
+  if (rejected.length) root.append(button(plural(rejected.length, 'unsupported request') + ' blocked',
+    () => showHistory('Unsupported requests', rejected), 'link quiet'));
+}
+
+const clock = time => new Date(time).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+
+function historyList(events, named) {
+  const list = el('div', null, 'history');
+  for (const e of events.slice(0, 20)) {
+    const what = named ? (e.name || 'Former client') + ' · ' + requestLabel(e) + ' · ' : '';
+    list.append(el('p', new Date(e.time).toLocaleString([], {dateStyle:'short', timeStyle:'medium'}) + ' · ' + what +
+      (e.status || 'Pending') + ' · ' + e.reason + (e.source ? ' · ' + e.source : ''), 'hint'));
+  }
+  if (events.length > 20) list.append(el('p', plural(events.length - 20, 'older request') + ' not shown', 'hint'));
+  return list;
+}
+
+function showHistory(title, events, named = false) {
+  openSheet(title, historyList(events, named));
+}
+
+function showOperation(o) {
+  const {method, path, entity} = o.request;
+  const nodes = [el('p', method + ' ' + path + (entity ? ' → ' + entity : ''), 'mono'),
+    o.events.length ? historyList(o.events) : el('p', 'No recent requests.', 'hint')];
+  if (o.allow || o.deny) nodes.push(button('Forget this choice', () => $('modal').attempt(async () => {
+    // Drop the allow first so access never widens in between.
+    for (const rule of [o.allow, o.deny]) if (rule) await api('rules/' + encodeURIComponent(rule.id), 'DELETE');
+    dialog.close();
     await refresh(true);
-    return true;
-  } catch (err) { if (dialog.open) throw err; notify(err.message); }
+  }), 'link'));
+  openSheet(requestLabel(o.request), ...nodes);
+}
+
+function clientMenu(c) {
+  const items = [button('Add permission', () => newRule(c)), button('Rename', () => rename(c))];
+  if (!c.learning && state.learningEnabled) items.push(button('Start learning', () => startLearning(c)));
+  items.push(button('Replace token', () => rotate(c)), button('Remove client', () => remove(c), 'danger'));
+  const menu = el('div', null, 'menu');
+  menu.append(...items);
+  openSheet(c.name, menu);
+}
+
+async function choose(o, allow) {
+  if (!allow || o.request.method !== 'POST') {
+    try { await saveChoice(o, allow); } catch (e) { notify(e.message); await refresh(true); }
+    return;
+  }
+  openForm(requestLabel(o.request) + '?', 'Allow', async () => {
+    await saveChoice(o, true);
+    dialog.close();
+  }, false, el('p', 'This changes Home Assistant and can trigger automations or grouped devices.'));
+}
+// Add the new rule before removing its opposite. Deny wins while both exist.
+async function saveChoice(o, allow) {
+  const {method, path, entity = ''} = o.request;
+  const action = allow ? 'allow' : 'deny', old = allow ? o.deny : o.allow;
+  if (!o[action]) await api('rules', 'POST', {client:selected, method, path, entity, action});
+  if (old) await api('rules/' + encodeURIComponent(old.id), 'DELETE');
+  await refresh(true);
 }
 
 async function editClient(c,patch) {
@@ -291,42 +306,47 @@ async function editClient(c,patch) {
   dialog.close();
   await refresh(true);
 }
-function changeMode(c,count) {
-  openForm(c.learning ? 'Lock ' + c.name + '?' : 'Resume learning?', c.learning ? 'Lock client' : 'Resume learning',
-    () => editClient(c,{learning:!c.learning}), !c.learning);
-  $('fields').append(el('p', c.learning ? (count ? count + ' allowed operations will stay available. All other requests will be blocked.' : 'No permissions selected. All requests will be blocked.') :
-    'For 30 minutes the client may check status and read sensors. Explicit denies still apply. Writes require an allow rule.'));
-  dialog.showModal();
+function startLearning(c) {
+  openForm('Start learning?', 'Start', () => editClient(c,{learning:true}), false,
+    el('p', 'For 30 minutes, sensor reads pass unless switched off. Writes still need your approval.'));
 }
 function rename(c) {
-  openForm('Rename client','Save name', () => editClient(c,{name:input.value.trim()}));
-  const input = field('Client name', c.name);
-  dialog.showModal();
+  openForm('Rename client','Save', () => editClient(c,{name:input.value.trim()}));
+  const input = field('Name', c.name);
 }
 
-function openForm(title, submit, handler, danger = false) {
+function openForm(title, submit, handler, danger = false, ...content) {
   $('modal-title').textContent = title;
   $('modal-error').textContent = '';
-  $('fields').replaceChildren();
+  $('fields').replaceChildren(...content);
   $('cancel').hidden = false;
+  $('cancel').textContent = submit ? 'Cancel' : 'Close';
+  $('submit').hidden = !submit;
   $('submit').classList.toggle('danger', danger);
   $('submit').textContent = submit;
-  $('modal').onsubmit = async e => {
-    e.preventDefault();
+  $('modal').attempt = async action => {
     $('submit').disabled = $('cancel').disabled = true;
     $('modal-error').textContent = '';
     try {
-      await handler();
+      await action();
     } catch (err) {
       $('modal-error').textContent = err.message;
     } finally {
       $('submit').disabled = $('cancel').disabled = false;
     }
   };
+  $('modal').onsubmit = e => {
+    e.preventDefault();
+    if (submit) $('modal').attempt(handler);
+  };
+  if (!dialog.open) dialog.showModal();
 }
+const openSheet = (title, ...content) => openForm(title, '', null, false, ...content);
 $('cancel').onclick = () => dialog.close();
+dialog.onclick = e => { if (e.target === dialog && $('submit').hidden) dialog.close(); };
 dialog.oncancel = e => { if ($('submit').disabled) e.preventDefault(); };
 dialog.onclose = () => {
+  if (dialog.open) return;
   $('fields').replaceChildren();
   $('modal').onsubmit = null;
 };
@@ -340,26 +360,25 @@ function field(label, value, options) {
   const wrapper = el('label', label);
   wrapper.append(input);
   $('fields').append(wrapper);
+  if ($('fields').querySelectorAll('input,select').length === 1) input.focus();
   return input;
 }
 
 function rotate(c) {
-  openForm('Rotate token?', 'Replace token', async () => {
+  openForm('Replace token?', 'Replace', async () => {
     await revealToken(await api('rotate/'+c.id, 'POST'));
-  },true);
-  $('fields').append(el('p','The old token for '+c.name+' will stop working immediately. All rules stay in place.'));
-  dialog.showModal();
+  }, true, el('p','The current token stops working immediately. Permissions stay.'));
 }
 
 async function revealToken(result) {
-    openForm('Save your client token', 'Done', () => dialog.close());
+    openForm('Copy this token', 'Done', () => dialog.close());
     $('cancel').hidden = true;
-    $('fields').append(el('p', 'Use this token with the Relay URL. It works only through Relay. Keep your Home Assistant token on the server. Copy this client token now, it is shown only once.'));
-    const secret = field('Relay token', result.token);
+    $('fields').append(el('p', 'It is shown only once. Use it as the access token in your app.'));
+    const secret = field('Token', result.token);
     secret.readOnly = true;
     secret.className = 'mono';
     secret.onfocus = () => secret.select();
-    const copy = button('Copy token', async () => {
+    const copy = button('Copy', async () => {
       try {
         await navigator.clipboard.writeText(secret.value);
         copy.textContent = 'Copied';
@@ -376,15 +395,12 @@ async function revealToken(result) {
 }
 
 function newClient() {
-  openForm('New client', 'Create token', async () => {
-    await revealToken(await api('clients','POST',{name:name.value.trim(), learning:mode?.value === 'learn'}));
+  openForm('New client', 'Create', async () => {
+    await revealToken(await api('clients','POST',{name:name.value.trim(), learning:false}));
   });
-  const name = field('Client name');
+  const name = field('Name');
   name.maxLength = 100;
   name.placeholder = 'Weather station';
-  const mode = state.learningEnabled ? field('Starting access','locked', [['locked','Locked · only approved requests'],['learn','Learn sensor reads for 30 minutes']]) : null;
-  $('fields').append(el('p', 'Writes always need approval. Review blocked requests to grant access.', 'hint'));
-  dialog.showModal();
 }
 
 const entityPattern = /^[a-z0-9_]{1,100}\.[a-z0-9_]{1,100}$/;
@@ -396,28 +412,24 @@ function supported({method, path, entity}) {
     entityPattern.test(path.slice('/api/states/'.length));
 }
 
-function newRule(request = {}) {
-  const c = state.clients.find(item => item.id === request.client);
-  if (!c) return;
-  openForm('Add rule for ' + c.name, 'Save rule', async () => {
+function newRule(c) {
+  openForm('Add permission', 'Allow', async () => {
     const body = getRule();
     if (!supported(body)) throw new Error('Enter one entity ID, for example sensor.outdoor.');
-    await api('rules', 'POST', body);
+    const known = operations(c).list.find(o => operation(o.request) === operation(body));
+    await saveChoice(known || {request:body}, true);
     dialog.close();
-    notify('Rule saved.');
-    await refresh(true);
   });
-  const action = field('Decision','allow',[['allow','Allow'],['deny','Deny']]);
-  const operation = field('Operation','status',[
+  const kind = field('Action','status',[
     ['status','Check connection'],['read','Read an entity'],['update','Update a sensor'],
     ['turn_on','Turn on'],['turn_off','Turn off']
   ]);
   const entity = field('Entity ID','');
-  const help = el('p','','hint');
+  const help = el('p');
   function getRule() {
-    const op = operation.value;
+    const op = kind.value;
     const target = entity.value.trim();
-    const rule = {client:c.id,action:action.value,method:'GET',path:'/api/',entity:''};
+    const rule = {method:'GET',path:'/api/',entity:''};
     if (op === 'status') return rule;
     if (op !== 'read') rule.method = 'POST';
     if (op.startsWith('turn_')) {
@@ -427,36 +439,22 @@ function newRule(request = {}) {
     return rule;
   }
   function update() {
-    const op = operation.value;
+    const op = kind.value;
     entity.parentElement.hidden = entity.disabled = op === 'status';
     entity.placeholder = op.startsWith('turn_') ? 'light.kitchen' : 'sensor.outdoor';
     help.textContent = {
-      status:'Checks whether Home Assistant is responding.',
-      read:'Returns the state and basic display attributes for one entity.',
-      update:'Only sensor.* entities. State changes can trigger automations.'
-    }[op] || 'Use light.*, switch.* or input_boolean.*. Grouped devices may affect multiple targets.';
-    const rule = getRule();
-    if (state.rules.some(r => r.client === c.id && r.action !== action.value &&
-      r.method === rule.method && r.path === rule.path && r.entity === rule.entity)) {
-      help.textContent += ' An opposite rule exists. Deny takes priority.';
-    }
+      status:'', read:'',
+      update:'Works for sensor.* only. Can trigger automations.'
+    }[op] ?? 'Works for light.*, switch.* and input_boolean.*. Can trigger automations or grouped devices.';
   }
-  for (const input of [action,operation,entity]) input.oninput = update;
+  kind.oninput = update;
   update();
   $('fields').append(help);
-  dialog.showModal();
 }
-function remove(record, client) {
-  const verb = client ? 'Revoke client' : 'Remove rule';
-  openForm(verb + '?', verb, async () => {
-    await api((client ? 'clients/' : 'rules/') + encodeURIComponent(record.id), 'DELETE');
+function remove(c) {
+  openForm('Remove ' + c.name + '?', 'Remove', async () => {
+    await api('clients/' + encodeURIComponent(c.id), 'DELETE');
     dialog.close();
-    notify(client ? 'Client revoked.' : 'Rule removed.');
     await refresh(true);
-  }, true);
-  $('fields').append(el('p', client ? record.name + ' will lose access and all its rules. Its token cannot be recovered.' :
-    [state.clients.find(c => c.id === record.client)?.name || record.client, '·', record.action, record.method,
-      record.path, record.entity].join(' ').trim() + (record.action === 'deny' ?
-      '. Removing a deny rule may activate an existing allow rule.' : '. Access under this rule will end.')));
-  dialog.showModal();
+  }, true, el('p', 'Its token stops working and its permissions are deleted.'));
 }
